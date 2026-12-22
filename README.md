@@ -24,7 +24,7 @@ You do not need to install Python or anything else to use the download.
 
 ## Quick start
 
-1. Download `kinoko-cpu-bruteforcer-win64.zip` from the Releases page and unzip it anywhere.
+1. Download `kinoko-bruteforce-win64.zip` from the Releases page and unzip it anywhere.
 2. Put your ghosts in the `my_ghosts` folder.
 3. Drag the `my_ghosts` folder onto `Search.bat`.
 4. The first time, it asks where your game is. Drag your disc image, or your extracted game folder, into the window
@@ -137,13 +137,13 @@ You only need this if you do not use the released `ksw.exe`. It needs CMake, Nin
 (GCC 13 or newer).
 
 ```
-git clone https://github.com/vabold/Kinoko
-git -C Kinoko checkout 7a31acc68c08324a86d85ee3c8a01c9d216f693c
+git submodule update --init
 python worker/build.py
 ```
 
-If g++ is not on your PATH, add `--mingw-bin <folder with g++.exe>`. If Kinoko is somewhere else, add
-`--kinoko <folder>`. Run `python check.py my_ghosts` afterwards.
+Kinoko is included as a git submodule, pinned to the commit the worker was written against, so the first command
+fetches the right version into the `Kinoko` folder. (Cloning with `git clone --recurse-submodules` does the same.)
+If g++ is not on your PATH, add `--mingw-bin <folder with g++.exe>`. Run `python check.py my_ghosts` afterwards.
 
 ## Making the download
 

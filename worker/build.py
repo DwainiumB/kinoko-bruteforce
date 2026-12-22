@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build worker/ksw.exe against Kinoko (https://github.com/vabold/Kinoko).
 
-    git clone https://github.com/vabold/Kinoko          # in this folder, then check out the commit in KINOKO_COMMIT
+    git submodule update --init                         # gets Kinoko at the right commit, in the Kinoko folder
     python worker/build.py                              # builds Kinoko's library if needed, then ksw.exe
 
     python worker/build.py --kinoko D:\\src\\Kinoko       # Kinoko somewhere else (or set KINOKO_DIR)
@@ -38,8 +38,8 @@ def main():
             sys.exit(f"{tool} not found on PATH" + (" (see --mingw-bin)" if tool == "g++" else ""))
     up = os.path.abspath(args.kinoko)
     if not os.path.exists(os.path.join(up, "source", "host", "KHostSystem.hh")):
-        sys.exit(f"{up} is not a Kinoko checkout with KHostSystem: clone https://github.com/vabold/Kinoko there, "
-                 f"or pass --kinoko")
+        sys.exit(f"Kinoko's source is not in {up}. Run  git submodule update --init  in {ROOT}\n"
+                 f"(or pass --kinoko <a Kinoko checkout>)")
     want = open(os.path.join(ROOT, "KINOKO_COMMIT")).read().strip()
     try:
         have = subprocess.check_output(["git", "-C", up, "rev-parse", "HEAD"], text=True).strip()

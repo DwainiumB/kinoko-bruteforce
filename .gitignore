@@ -4,8 +4,7 @@ Race/
 *.rkg
 *.npz
 
-# the Kinoko checkout and build output
-Kinoko/
+# build output
 worker/ksw.exe
 *.log
 runs/

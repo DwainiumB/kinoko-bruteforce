@@ -1,0 +1,4 @@
+[submodule "Kinoko"]
+	path = Kinoko
+	url = https://github.com/vabold/Kinoko
+	ignore = dirty

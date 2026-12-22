@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the no-install download: dist/kinoko-cpu-bruteforcer-win64.zip
+"""Make the no-install download: dist/kinoko-bruteforce-win64.zip
 
     python -m venv .pkgvenv
     .pkgvenv\\Scripts\\python -m pip install numpy pyinstaller
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "kinoko-cpu-bruteforcer"
+NAME = "kinoko-bruteforce"
 
 START_HERE = """Kinoko CPU brute-forcer
 =======================
