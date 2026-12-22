@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find a faster Mario Kart Wii time trial run from a few ghosts of one course and combo.
 
-    python cpu_beam.py my_ghosts
+    %(prog)s my_ghosts
 
 my_ghosts is a folder of .rkg files (or name the files themselves). The fastest few are used, and the result is
 saved in the runs folder. A result is a Kinoko result: play it back in Dolphin before you call it a time.
@@ -17,7 +17,8 @@ from collections import Counter
 
 import numpy as np
 
-from cpu_engine import COLS, ROW, CpuEngine, default_workers
+from cpu_engine import CHECK_CMD, COLS, FROZEN, ROW, SEARCH_CMD, CpuEngine, default_workers
+import gamefiles
 from names import CHARACTERS, COURSES, VEHICLES, name_of, slug
 from rkg import (GO_FRAME, decode_rkg, encode_rkg, find_best_start_boost_frame, load_policy, parse_rkg,
                  real_input_end, snap)
@@ -602,8 +603,8 @@ class Search:
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 add_help=False, epilog="--help-all lists every option.")
+    ap = argparse.ArgumentParser(prog=SEARCH_CMD, description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False, epilog="--help-all lists every option.")
     ap.add_argument("-h", "--help", action="help", help="show the everyday options")
     ap.add_argument("--help-all", action="help", help="show every option")
     ap.add_argument("inputs", nargs="*", metavar="ghosts", help="a folder of .rkg ghosts, or the ghost files themselves")
@@ -734,8 +735,8 @@ def main():
     if args.ghosts:
         args.inputs.append(args.ghosts)
     if not (args.inputs or args.ghost_files):
-        sys.exit("Give a folder of ghosts to start from, for example:  python cpu_beam.py my_ghosts\n"
-                 "(python cpu_beam.py --help shows the options)")
+        sys.exit(f"Give a folder of ghosts to start from, for example:  {SEARCH_CMD} my_ghosts\n"
+                 f"({SEARCH_CMD} --help shows the options)")
     if args.save_top and not args.top_dir:
         sys.exit("--save-top needs --top-dir")
 
@@ -799,6 +800,7 @@ def main():
         per_node = max(1 + args.mutations + (G - 1) * graft, G * graft) + extra
         args.work = per_node * (args.beam + G + 4)
 
+    gamefiles.ensure()   # asks where the game is, the first time
     print(f"{name_of(COURSES, args.course)}, {name_of(CHARACTERS, args.character)} on the "
           f"{name_of(VEHICLES, args.vehicle)}: {G} ghost{'s' if G != 1 else ''}, effort {args.effort}, "
           f"{args.workers} workers", flush=True)
@@ -809,7 +811,7 @@ def main():
                         frames_cap=max(args.work * F, G * (longest + 1), (G + 1) * (args.start_frame or GO_FRAME)) + 1024,
                         jobs_cap=max(args.work, 64))
     except RuntimeError as e:
-        sys.exit(f"Cannot start: {e}\n(python check.py tells you what is missing)")
+        sys.exit(f"Cannot start: {e}\n({CHECK_CMD} tells you what is missing)")
     if args.policy:
         eng.load_policy(load_policy(args.policy))
     S = Search(args, eng)
@@ -909,7 +911,11 @@ def run(args, S, eng, ghosts, t0):
         ref_idx = [i for i, g_ in enumerate(ghosts) if ref_names is None or not g_.get("partial") or g_["name"] in ref_names]
         S.line = np.concatenate([S.tracks[i][GO_FRAME::2, :2] for i in ref_idx]).astype(np.float32)
         S.line_y = np.concatenate([S.tracks[i][GO_FRAME::2, 10] for i in ref_idx]).astype(np.float32)
-        from scipy.spatial import cKDTree
+        try:
+            from scipy.spatial import cKDTree
+        except ImportError:
+            sys.exit("the racing-line options need scipy, which " + ("is not in the packed download: run the search "
+                     "from the source code instead" if FROZEN else "is not installed: python -m pip install scipy"))
         S.line_tree = cKDTree(S.line.astype(np.float64))
         print(f"racing line: {len(S.line):,} points from {len(S.tracks)} ghosts; penalty {args.line_weight:g} per unit "
               f"beyond {args.line_tolerance:g}", flush=True)
@@ -1090,7 +1096,7 @@ def run(args, S, eng, ghosts, t0):
     else:
         print(f"PROBLEM: replayed from the start line, the saved ghost "
               + (f"finishes in {clock(got)}" if got is not None else "does not finish") + f", not {clock(t_ms)}.\n"
-              f"Do not trust this result. Run  python check.py  on your ghosts and please report it.")
+              f"Do not trust this result. Run  {CHECK_CMD}  on your ghosts and please report it.")
     return 0 if ok else 2
 
 

@@ -14,8 +14,7 @@ and rows live in named shared memory, so any worker can continue any other worke
 
 A snapshot only holds the heap pages a race has ever written (see worker/ksw.cc): tens of KiB, not megabytes.
 
-The game's files (the Race folder) are read from the folder named by the KINOKO_FILESYSTEM_ROOT environment
-variable, or from this folder if it is not set. Windows only: see docs/HOW_IT_WORKS.md.
+The game's files (the Race folder) are found by gamefiles.py. Windows only: see docs/HOW_IT_WORKS.md.
 """
 
 import mmap
@@ -28,8 +27,12 @@ import uuid
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from gamefiles import FROZEN, GAME_CMD, HERE, game_root
+
 KSW = os.path.join(HERE, "worker", "ksw.exe")
+# how the user starts the search and the check, for messages
+SEARCH_CMD = "kinoko-search" if FROZEN else "python cpu_beam.py"
+CHECK_CMD = "kinoko-search check" if FROZEN else "python check.py"
 
 
 def default_workers():
@@ -52,10 +55,6 @@ def default_workers():
         return os.cpu_count() or 1
 
 
-def game_root():
-    """The folder that holds the game's Race folder."""
-    return os.environ.get("KINOKO_FILESYSTEM_ROOT") or HERE
-
 ROW = 20
 COLS = ["stage", "timerMs", "px", "py", "pz", "qx", "qy", "qz", "qw", "speed", "driftState", "mtCharge", "hopStickX",
         "flags", "completion", "mushrooms", "smtCharge", "raceFrame"]
@@ -75,12 +74,13 @@ class CpuEngine:
                  binary=KSW, root=None):
         if sys.platform != "win32":
             raise RuntimeError("the worker uses Windows shared memory and write watch: Windows only for now")
-        root = root or game_root()
+        root = root or game_root() or HERE
         if not os.path.exists(binary):
-            raise RuntimeError(f"{binary} is missing: run  python worker/build.py  first")
+            raise RuntimeError(f"{binary} is missing: download ksw.exe into the worker folder, or build it with  "
+                               f"python worker/build.py")
         if not os.path.isdir(os.path.join(root, "Race")):
-            raise RuntimeError(f"no Race folder in {root}: copy the game's Race folder there, or set "
-                               f"KINOKO_FILESYSTEM_ROOT to the folder that holds it")
+            raise RuntimeError(f"the game's files are not set up (no Race folder in {root}). Run:  {GAME_CMD} "
+                               f"<your disc image or extracted game folder>")
         env = dict(os.environ, KINOKO_FILESYSTEM_ROOT=root)
         self.workers = workers or default_workers()
         self.frames_cap, self.jobs_cap = frames_cap, jobs_cap

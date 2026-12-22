@@ -22,25 +22,29 @@ def line(ok, what, fix=""):
 def setup_ok():
     good = line(sys.platform == "win32" and sys.maxsize > 2 ** 32, "64-bit Windows",
                 "the tool only runs on 64-bit Windows with 64-bit Python for now")
-    good &= line(sys.version_info >= (3, 10), f"Python 3.10 or newer (this is {sys.version.split()[0]})",
-                 "install a newer Python from python.org")
+    if not getattr(sys, "frozen", False):
+        good &= line(sys.version_info >= (3, 10), f"Python 3.10 or newer (this is {sys.version.split()[0]})",
+                     "install a newer Python from python.org")
     try:
         import numpy  # noqa: F401
         good &= line(True, "numpy")
     except ImportError:
         return line(False, "numpy", "run:  python -m pip install numpy")
-    from cpu_engine import KSW, game_root
+    from cpu_engine import FROZEN, KSW
+    from gamefiles import GAME_CMD, game_root
     good &= line(os.path.exists(KSW), "the worker (worker/ksw.exe)",
+                 "the worker folder of the download is missing: unzip the whole download again" if FROZEN else
                  "download ksw.exe from the release page into the worker folder, or build it: python worker/build.py")
     root = game_root()
-    race = os.path.join(root, "Race")
-    fix = (f"copy the Race folder from your own copy of the game into {root}, or set KINOKO_FILESYSTEM_ROOT to the "
-           f"folder that holds it")
-    good &= line(os.path.isfile(os.path.join(race, "Common.szs")), "the game's Race/Common.szs", fix)
-    courses = os.path.join(race, "Course")
+    fix = (f"run:  {GAME_CMD} <your Mario Kart Wii disc image, or the folder it was extracted to>\n"
+           f"              (or just start a search: it asks for it the first time)")
+    if not root:
+        return line(False, "the game's files", fix) and good
+    courses = os.path.join(root, "Race", "Course")
     n = len([f for f in os.listdir(courses) if f.lower().endswith(".szs")]) if os.path.isdir(courses) else 0
-    good &= line(n > 0, f"the game's Race/Course folder ({n} course files)", fix)
-    good &= line(os.path.isdir(os.path.join(race, "Kart")), "the game's Race/Kart folder", fix)
+    ok = os.path.isfile(os.path.join(root, "Race", "Common.szs")) and n > 0
+    good &= line(ok, f"the game's files in {root} ({n} course files)",
+                 "that folder has no Race\\Common.szs and Race\\Course: " + fix)
     return good
 
 
@@ -116,9 +120,10 @@ def main():
         print("\nFix the lines marked MISSING, then run this again.")
         return 1
     from cpu_beam import find_ghosts
+    from cpu_engine import CHECK_CMD
     paths, _ = find_ghosts(sys.argv[1:])
     if not paths:
-        print("\nEverything is in place. To test real races too:  python check.py my_ghosts")
+        print(f"\nEverything is in place. To test real races too:  {CHECK_CMD} my_ghosts")
         return 0
     print("\nGhosts:")
     bad = []

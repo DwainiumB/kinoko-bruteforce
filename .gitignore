@@ -10,3 +10,13 @@ worker/ksw.exe
 *.log
 runs/
 __pycache__/
+
+# packaging (package.py)
+.pkgvenv/
+build/
+dist/
+*.spec
+
+# this PC's own setup (gamefiles.py)
+settings.json
+game/
