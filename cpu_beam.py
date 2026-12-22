@@ -1086,7 +1086,7 @@ def run(args, S, eng, ghosts, t0):
     ok = got == t_ms
     if ok:
         print(f"Checked: the saved ghost replays to {clock(t_ms)} from the start line.\n"
-              f"This is a Kinoko result. Play it back in Dolphin before you call it a time.")
+              f"Verified on kinoko.")
     else:
         print(f"PROBLEM: replayed from the start line, the saved ghost "
               + (f"finishes in {clock(got)}" if got is not None else "does not finish") + f", not {clock(t_ms)}.\n"

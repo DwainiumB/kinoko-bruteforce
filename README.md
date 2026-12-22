@@ -57,7 +57,7 @@ Searching...
 Found 1:08.722: 0.011s faster than your best ghost (1:08.733). (search 25s, 26s in all)
 Saved to runs\luigi-circuit_1-08-722.rkg
 Checked: the saved ghost replays to 1:08.722 from the start line.
-This is a Kinoko result. Play it back in Dolphin before you call it a time.
+Verified on kinoko.
 ```
 
 ### How hard to search
