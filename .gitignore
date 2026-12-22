@@ -1,0 +1,12 @@
+# the game's own files and anyone's ghosts never go in the repository
+Race/
+*.szs
+*.rkg
+*.npz
+
+# the Kinoko checkout and build output
+Kinoko/
+worker/ksw.exe
+*.log
+runs/
+__pycache__/
