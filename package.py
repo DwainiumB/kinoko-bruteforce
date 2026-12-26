@@ -1,74 +1,101 @@
 #!/usr/bin/env python3
-"""Make the no-install download: dist/kinoko-bruteforce-win64.zip
+"""Make the download that needs no Python: dist/Teresa-win64.zip
 
     python -m venv .pkgvenv
-    .pkgvenv\\Scripts\\python -m pip install numpy pyinstaller
-    python worker/build.py                      # worker/ksw.exe must exist
+    .pkgvenv\\Scripts\\python -m pip install numpy pyinstaller      (Python 3.11, like _search_native)
     .pkgvenv\\Scripts\\python package.py
 
-The zip holds kinoko-search.exe (the search and the check, with Python and numpy inside), the worker, Search.bat
-and the documents. It holds no game files and no ghosts.
-"""
-
-import os
+It holds Teresa.exe (the app), teresa-search.exe (the searches, which the app starts), the workers and the guides.
+It holds no game files, no ghosts and no settings."""
+from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "kinoko-bruteforce"
+HERE = Path(__file__).resolve().parent
+OUT = HERE / 'dist' / 'Teresa'
+NATIVE = ('_search_native' + sysconfig.get_config_var('EXT_SUFFIX'), 'beam_native.dll', 'pulse_native.dll')
+WORKERS = ('ksw.exe', 'ksw-rail.exe')
 
-START_HERE = """Kinoko CPU brute-forcer
-=======================
+SPEC = """
+skip = ['scipy', 'pandas', 'matplotlib', 'PIL', 'pytest', 'IPython']
+native = [(root + '/' + n, '.') for n in {native!r}]
+app = Analysis([root + '/desktop.py'], pathex=[root], binaries=native, hiddenimports=['_search_native'], excludes=skip)
+cli = Analysis([root + '/teresa_search.py'], pathex=[root], binaries=native, hiddenimports=['_search_native'], excludes=skip + ['tkinter'])
+gui = EXE(PYZ(app.pure), app.scripts, exclude_binaries=True, name='Teresa', icon=root + '/teresa.ico', console=False, upx=False)
+con = EXE(PYZ(cli.pure), cli.scripts, exclude_binaries=True, name='teresa-search', console=True, upx=False)
+COLLECT(gui, app.binaries, app.datas, con, cli.binaries, cli.datas, name='Teresa', upx=False)
+"""
 
-1. Put a few ghosts (.rkg) of one course, all with the same character and
-   vehicle, into the my_ghosts folder.
+START = """# Teresa
 
-2. Drag the my_ghosts folder onto Search.bat.
+Makes a Mario Kart Wii time trial ghost faster.
 
-3. The first time, it asks where your game is. Drag your own Mario Kart Wii
-   disc image (.iso, .wbfs, .rvz) into the window and press Enter. A folder
-   the game was already extracted to works too. It is remembered.
+## You need
 
-The result is saved in the runs folder.
+- Windows 10 or 11, 64-bit. Python is not needed.
+- Your own copy of Mario Kart Wii, as one of these:
+    - a disc image (ISO, WBFS, RVZ, WIA, GCZ or CISO). This also needs the Dolphin
+      emulator on this PC (https://dolphin-emu.org) and about 200 MB of space.
+    - an extracted game folder with Race\\Common.szs in it. No Dolphin needed.
+- A finished three-lap .rkg ghost, driven with manual drift.
 
-A disc image is opened with the Dolphin emulator's own DolphinTool, so
-Dolphin must be on this PC for that. An extracted folder needs nothing.
+## Start
 
-To check the setup, double-click Search.bat and press Enter.
-README.md has the options and the details.
+1. Unzip the whole folder somewhere you can write to, such as your Desktop.
+   Do not run it from inside the zip, and keep the files together.
+2. Double-click Teresa.exe.
+   The program is not signed, so Windows may show a blue warning the first time.
+   Choose More info, then Run anyway.
+3. Choose your disc image or game folder when it asks. It asks only once.
+4. Drop the ghost on the window, choose what to improve and press Start.
+5. When the search ends, or you press Stop, press Open folder to see the results.
+
+Results are saved in the runs folder here. The best ghost has the track and
+vehicle in its name, such as MH-Flame-Runner-best.rkg.
+
+Races are simulated by Kinoko (https://github.com/vabold/Kinoko), a separate
+project. Teresa is not part of it.
+
+Times are checked in Kinoko only. Play the ghost in Dolphin or on a Wii before
+you share it.
+
+Searches never use inputs a controller cannot make: a drift always has A and B
+held. Any stick direction is allowed, as on the Wii Wheel. The GameCube
+controller cannot reach the outer corners.
+
+DESKTOP.md explains the app, also under Help > Guide. SECTION_SEARCH.md explains
+the command line, teresa-search.exe.
 """
 
 
 def main():
-    try:
-        import PyInstaller  # noqa: F401
-    except ImportError:
-        sys.exit("PyInstaller is not installed in this Python: see the top of package.py")
-    ksw = os.path.join(HERE, "worker", "ksw.exe")
-    if not os.path.exists(ksw):
-        sys.exit("worker/ksw.exe is missing: run  python worker/build.py  first")
-    dist = os.path.join(HERE, "dist")
-    out = os.path.join(dist, NAME)
-    shutil.rmtree(out, ignore_errors=True)
-    subprocess.check_call([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--console",
-                           "--name", "kinoko-search", "--distpath", out, "--workpath", os.path.join(HERE, "build"),
-                           "--specpath", os.path.join(HERE, "build"),
-                           "--exclude-module", "scipy", "--exclude-module", "pandas", "--exclude-module", "matplotlib",
-                           "--exclude-module", "tkinter", os.path.join(HERE, "app.py")], cwd=HERE)
-    os.makedirs(os.path.join(out, "worker"))
-    shutil.copy2(ksw, os.path.join(out, "worker", "ksw.exe"))
-    for f in ("Search.bat", "README.md", "LICENSE", "NOTICE"):
-        shutil.copy2(os.path.join(HERE, f), os.path.join(out, f))
-    shutil.copytree(os.path.join(HERE, "docs"), os.path.join(out, "docs"))
-    os.makedirs(os.path.join(out, "my_ghosts"))
-    open(os.path.join(out, "my_ghosts", "put your ghosts here.txt"), "w").write(
-        "Put .rkg ghosts of one course here, all with the same character and vehicle.\n")
-    open(os.path.join(out, "START HERE.txt"), "w", newline="\r\n").write(START_HERE)
-    zip_path = shutil.make_archive(os.path.join(dist, NAME + "-win64"), "zip", dist, NAME)
-    print(f"made {zip_path} ({os.path.getsize(zip_path) / 1e6:.1f} MB)")
-    return 0
+    missing = [n for n in (*NATIVE, *('worker/' + w for w in WORKERS)) if not (HERE / n).is_file()]
+    if missing:
+        sys.exit(f'Missing: {", ".join(missing)}. Use Python 3.11 and build the C++ parts first.')
+    build = HERE / 'build'
+    build.mkdir(exist_ok=True)
+    spec = build / 'teresa.spec'
+    spec.write_text(f'root = {HERE.as_posix()!r}\n' + SPEC.format(native=NATIVE), encoding='utf-8')
+    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--distpath', str(HERE / 'dist'), '--workpath', str(build), str(spec)],
+                   check=True, cwd=HERE)
+    (OUT / 'worker').mkdir()
+    for w in WORKERS:
+        shutil.copy2(HERE / 'worker' / w, OUT / 'worker' / w)
+    for name in ('teresa.ico', 'DESKTOP.md', 'SECTION_SEARCH.md', 'LICENSE', 'NOTICE'):
+        shutil.copy2(HERE / name, OUT / name)
+    (OUT / 'START HERE.md').write_text(START, encoding='utf-8', newline='\r\n')
+    licences = OUT / 'licences'                               # of what is packed inside
+    licences.mkdir()
+    shutil.copy2(Path(sys.base_prefix) / 'LICENSE.txt', licences / 'Python.txt')
+    import numpy
+    for f in Path(numpy.__file__).parent.parent.glob('numpy-*.dist-info/**/LICENSE*'):
+        if f.is_file():
+            shutil.copy2(f, licences / f'numpy-{f.name}')
+    made = Path(shutil.make_archive(str(HERE / 'dist' / 'Teresa-win64'), 'zip', HERE / 'dist', 'Teresa'))
+    print(f'Made {made} ({made.stat().st_size / 1e6:.1f} MB)')
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == '__main__':
+    main()

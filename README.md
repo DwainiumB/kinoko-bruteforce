@@ -1,92 +1,75 @@
-# Kinoko CPU brute-forcer
+# Teresa
 
-A beam search for Mario Kart Wii time trials. Give it a few finished ghosts of one course and combo, and it writes a
-ghost that is as fast as the best of them or faster. It builds the run from the ghosts' own inputs, small stick
-changes to them, and splices from one ghost to another.
+Makes Mario Kart Wii time trial ghosts faster. Load a finished ghost, choose which part of the race to improve, and
+watch the gains come in. Every ghost it saves has been replayed to its time.
+
+![Teresa with a Moonview Highway ghost loaded](docs/teresa.png)
 
 Races are simulated by [Kinoko](https://github.com/vabold/Kinoko), a re-implementation of the game's physics, on
-every CPU core. On a 16-core desktop a full three-lap search takes about half a minute.
+every CPU core. This is not part of Kinoko and is not supported by its authors.
 
 **A result is a Kinoko result.** Play the ghost back in Dolphin or on a console before you call it a time.
 
-This is not part of Kinoko and is not supported by its authors.
+Teresa was called Kinoko CPU brute-forcer up to version 0.1.0. That beam search is still included.
 
 ## What you need
 
-- Windows 10 or 11, 64-bit. The tool does not run on Linux or macOS yet.
+- Windows 10 or 11, 64-bit. You do not need Python to use the download.
 - Your own copy of Mario Kart Wii, as a disc image (`.iso`, `.wbfs`, `.rvz`) or as a folder it was extracted to. No
   game files are included, and none may be added to this repository.
-- For a disc image: the [Dolphin emulator](https://dolphin-emu.org) on the same PC. Its own DolphinTool opens the
-  image. An extracted folder needs nothing.
-- A few ghosts (`.rkg`) of the course you want to search, all with the same character and vehicle.
-
-You do not need to install Python or anything else to use the download.
+- For a disc image: the [Dolphin emulator](https://dolphin-emu.org) on the same PC, and about 200 MB of space.
+- A finished three-lap ghost (`.rkg`), driven with manual drift.
 
 ## Quick start
 
-1. Download `kinoko-bruteforce-win64.zip` from the Releases page and unzip it anywhere.
-2. Put your ghosts in the `my_ghosts` folder.
-3. Drag the `my_ghosts` folder onto `Search.bat`.
-4. The first time, it asks where your game is. Drag your disc image, or your extracted game folder, into the window
-   and press Enter. If it cannot find Dolphin it asks for your Dolphin folder too. Both answers are remembered.
+1. Download `Teresa-win64.zip` from the [Releases page](https://github.com/DwainiumB/kinoko-bruteforce/releases) and
+   unzip the whole folder somewhere you can write to.
+2. Double-click `Teresa.exe`. It is not signed, so Windows may warn you the first time: choose More info, then Run
+   anyway.
+3. Choose your disc image or game folder when it asks. It asks only once.
+4. Drop your ghost on the window, choose what to improve and press Start.
 
-A window shows the search and tells you where the result was saved (the `runs` folder).
+Results are saved in the `runs` folder. The [desktop guide](DESKTOP.md) explains every search and setting.
 
-To check that everything is in place, double-click `Search.bat` and press Enter. It lists anything that is missing
-and how to fix it.
+### Legal inputs only
 
-### The game's files
-
-Only two things are read: `Race/Common.szs` and the course files in `Race/Course`. From a disc image, just those
-are copied into a `game` folder next to the tool (about 170 MB). An extracted folder is used where it is.
-
-To set the game up again, or by hand:
-
-```
-kinoko-search game "D:\Games\Mario Kart Wii.rvz"
-```
-
-You can also set the `KINOKO_FILESYSTEM_ROOT` environment variable to the folder that contains `Race`, or copy the
-`Race` folder next to the tool. Either is used before the remembered answer.
+The game sets the hop/drift input itself, and only while A and B (or R) are both held. Every search follows that rule,
+and a ghost that breaks it is refused.
 
 ### From a command prompt
 
-The same program takes options. In the unzipped folder:
+`teresa-search.exe`, in the same folder, runs the searches without the app:
 
 ```
-kinoko-search my_ghosts
-kinoko-search check my_ghosts
+teresa-search section GHOST.rkg --last 130 --minutes 20
+teresa-search race my_ghosts
+teresa-search check my_ghosts
 ```
 
-The rest of this page writes `python cpu_beam.py`, which is how you run it from the source code. With the download,
-type `kinoko-search` instead (`kinoko-search check` for `python check.py`, `kinoko-search game` for
-`python gamefiles.py`).
+[SECTION_SEARCH.md](SECTION_SEARCH.md) covers sections and endings, which find the most on an already strong ghost.
+Add `--help` after `race` or `section` for all options.
 
 ## Running from the source code
 
-You need Python 3.10 or newer with numpy (`python -m pip install numpy`), plus the worker:
+You need 64-bit Python 3.11 with numpy (`python -m pip install numpy`). The compiled workers are included.
 
 1. Download this repository.
-2. Download `ksw.exe` from the Releases page into the `worker` folder, or build it (see
-   [Building the worker](#building-the-worker)).
-3. Set up the game's files: `python gamefiles.py <your disc image or extracted game folder>`
-4. Put your ghosts in a folder, for example `my_ghosts`, and check everything:
+2. Double-click `Teresa.bat`. If nothing opens, run `python -B desktop.py` to see why.
 
-   ```
-   python check.py my_ghosts
-   ```
+`python teresa_search.py` takes the same commands as `teresa-search`. `Optimize.bat`, `Refine.bat`, `Recover.bat` and
+`BenchmarkSuite.bat` start single tools.
 
-   It must end with `All good`.
+## Beam search over several ghosts
 
-`Search.bat` works here too: drag a ghost folder onto it.
-
-## Running a search
+The original search builds a run from several ghosts of one course and combo: their own inputs, small stick changes,
+and splices from one ghost to another. From the source code, drag a folder of ghosts onto `Search.bat`, or run:
 
 ```
+python gamefiles.py <your disc image or extracted game folder>
 python cpu_beam.py my_ghosts
 ```
 
-That is all. The three fastest ghosts in the folder are used, and the course, character and vehicle are read from
+The three fastest ghosts in the folder are used, and the course, character and vehicle are read from
 them. You will see something like this:
 
 ```
@@ -131,28 +114,29 @@ Ghosts that take different lines give the search more to work with than several 
 `python cpu_beam.py --help-all` lists every option, including the ones for searching a single section of a track
 and for changing how runs are scored. Those are for experienced users.
 
-## Building the worker
+## Building the compiled parts
 
-You only need this if you do not use the released `ksw.exe`. It needs CMake, Ninja and a MinGW-w64 g++ with C++23
-(GCC 13 or newer).
+You only need this after changing the C++ code. It needs CMake, Ninja and a MinGW-w64 g++ with C++23 (GCC 13 or newer).
 
 ```
 git submodule update --init
 python worker/build.py
+python worker/build_rail.py Kinoko
 ```
 
-Kinoko is included as a git submodule, pinned to the commit the worker was written against, so the first command
-fetches the right version into the `Kinoko` folder. (Cloning with `git clone --recurse-submodules` does the same.)
-If g++ is not on your PATH, add `--mingw-bin <folder with g++.exe>`. Run `python check.py my_ghosts` afterwards.
+Kinoko is a git submodule, pinned to the commit the worker was written against. If g++ is not on your PATH, add
+`--mingw-bin <folder with g++.exe>` to `worker/build.py`. Run `python check.py my_ghosts` afterwards. `build_beam.py`,
+`build_pulses.py` and `build_search.py` build the three helper libraries.
 
 ## Making the download
 
-`package.py` packs the search into `kinoko-search.exe` with PyInstaller and zips it with the worker. See the top of
-that file.
+`package.py` makes `dist/Teresa-win64.zip`; see the top of that file. `test_package.py` then tries the zip the way a new
+user gets it.
 
 ## How it works
 
-[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) explains the worker, the shared snapshots and the search.
+[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) explains the worker, the shared snapshots and the beam search. The
+[development notes](docs/notes/README.md) cover the other searches, with tests and measurements.
 
 ## Limits
 

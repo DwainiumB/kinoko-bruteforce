@@ -90,7 +90,7 @@ struct Job {
     f32 temp;   // segment only: <= 0 = most likely input, else sampled at this temperature
     f32 stick;
     u32 seed;   // for the sampling
-    s32 probe;  // 1 = also write the wall distances of the final state into its row (columns 18, 19)
+    s32 probe;  // 2 = checkpoint events in columns 18/19. 1 = also write the wall distances of the final state into its row (columns 18, 19)
 };
 
 static constexpr int MAX_PAGES = 4096; // 16 MiB heap / 4 KiB
@@ -661,6 +661,7 @@ static void runJob(const Job &j) {
     s32 *in = g_inputs + static_cast<size_t>(j.inOfs) * 4;
     double *rows = g_rows + static_cast<size_t>(j.rowOfs) * ROW;
     g_rngState = (static_cast<u64>(j.seed) << 1 | 1) * 0x9E3779B97F4A7C15ull;
+    double exactMs = 0.0;
     for (int f = 0; f < j.frames; ++f) {
         if (g_pol && (f < j.seg ? j.segPolicy : j.laPolicy)) {
             policyAct(in + f * 4, f < j.seg ? j.temp : 0.0f);
@@ -668,17 +669,74 @@ static void runJob(const Job &j) {
                 memcpy(&in[f * 4 + 1], &j.stick, 4);
             }
         }
+        // RaceManager runs before the kart. Capture the positions it will
+        // use even on frame zero of a job loaded from a snapshot.
+        const auto *race = System::RaceManager::Instance();
+        const bool racing = race->stage() == System::RaceManager::Stage::Race;
+        const auto *kart = Kart::KartObjectManager::Instance()->object(0);
+        const auto prev = kart->prevPos();
+        const auto pos = kart->pos();
+        const auto priorId = race->player().checkpointId();
+        const auto priorLap = race->player().currentLap();
         stepFrame(in + f * 4);
+        if (racing && race->stage() >= System::RaceManager::Stage::FinishGlobal) {
+            const auto &player = race->player();
+            const auto &timer = player.raceTimer();
+            const auto *map = System::CourseMap::Instance();
+            const auto id = player.checkpointId();
+            const int ms = timer.min * 60000 + timer.sec * 1000 + timer.mil;
+            const int k = map->getCheckPointEntryOffsetMs(id, pos, prev);
+            const float offset = map->getCheckPointEntryOffsetExact(id, pos, prev);
+            // Keep the real integer clock. Do not extrapolate across side entries.
+            exactMs = (offset > 0.f && offset <= 1000.f/59.94f && offset >= k-1 && offset <= k)
+                    ? double(ms-k) + double(offset) : double(ms);
+        }
         if (j.rowMode == 0) {
-            writeRow(rows + static_cast<size_t>(f) * ROW);
+            auto *out = rows + static_cast<size_t>(f) * ROW;
+            writeRow(out);
+            if (exactMs) out[19] = exactMs;
+            // Recovery requests event rows instead of wall probes. Retain the 20-column Beam ABI.
+            if (j.probe == 2 && racing && !exactMs) {
+                const auto &player = race->player();
+                const auto id = player.checkpointId();
+                const int lap = player.currentLap();
+                if (priorId != id && lap >= 1 && lap >= priorLap && out[1] > 0) {
+                    auto *map = System::CourseMap::Instance();
+                    auto *cp = map->getCheckPoint(id);
+                    // Match game_split.entry_offset_ms float32 operation order. Kinoko's
+                    // approximate vector normalisation can differ on angled checkpoints.
+                    const float dx = cp->m_right.y - cp->m_left.y;
+                    const float dz = cp->m_left.x - cp->m_right.x;
+                    const float len = __builtin_sqrtf(dx*dx + dz*dz);
+                    if (len > 0.f) {
+                        const float nx = dx/len, nz = dz/len;
+                        const float mx = .5f*(cp->m_left.x + cp->m_right.x);
+                        const float mz = .5f*(cp->m_left.y + cp->m_right.y);
+                        constexpr float period = 1000.f/59.94f;
+                        const float vx = (pos.x-prev.x)*(1.f/period);
+                        const float vz = (pos.z-prev.z)*(1.f/period);
+                        const float speed = vx*nx + vz*nz;
+                        const float dist = (mx-prev.x)*nx + (mz-prev.z)*nz;
+                        const float offset = speed > 0.f ? dist/speed : 0.f;
+                        if (offset > 0.f && offset <= period) {
+                            out[18] = lap*65536 + id + 1;
+                            out[19] = out[1] + double(offset);
+                        }
+                    }
+                }
+            }
         }
     }
     if (j.rowMode == 1) {
         writeRow(rows);
     }
-    if (j.probe && j.frames > 0) {
+    if (j.probe == 1 && j.frames > 0) {
         probeWalls(rows + (j.rowMode == 0 ? static_cast<size_t>(j.frames - 1) * ROW : 0) + 18);
     }
+    // A wall probe uses the last two fields. Only column 18 is read for
+    // scoring. The finish time takes priority over the second wall value.
+    if (exactMs && j.frames > 0)
+        rows[(j.rowMode == 0 ? static_cast<size_t>(j.frames - 1) * ROW : 0) + 19] = exactMs;
     g_frames += static_cast<u64>(j.frames);
     if (j.dest >= 0 && !saveState(j.dest)) {
         g_slotOverflow = true;
@@ -738,8 +796,12 @@ int main(int argc, char **argv) {
     snprintf(name, sizeof(name), "%s_rows", argv[4]);
     g_rows = static_cast<double *>(mapShared(name));
 
-    printf("ready used %llu hash %016llx snap %llu row %d\n", static_cast<unsigned long long>(g_used),
-            static_cast<unsigned long long>(hashHeap()), static_cast<unsigned long long>(sizeof(Snap)), ROW);
+    auto *finish = System::CourseMap::Instance()->getCheckPoint(0);
+    const auto &stats = Kart::KartObjectManager::Instance()->object(0)->param()->stats();
+    printf("ready used %llu hash %016llx snap %llu row %d exact 1 checkpoints 1 driftType %d baseSpeed %.9g mtDuration %u lx %.9g lz %.9g rx %.9g rz %.9g\n", static_cast<unsigned long long>(g_used),
+            static_cast<unsigned long long>(hashHeap()), static_cast<unsigned long long>(sizeof(Snap)), ROW,
+            static_cast<int>(stats.driftType), stats.speed, stats.miniTurboDuration,
+            finish->m_left.x, finish->m_left.y, finish->m_right.x, finish->m_right.y);
     fflush(stdout);
 
     char line[512];
@@ -763,6 +825,14 @@ int main(int argc, char **argv) {
             printf("ok %llu %llu %llu %d\n", static_cast<unsigned long long>(g_frames),
                     static_cast<unsigned long long>(g_loads), static_cast<unsigned long long>(g_pagesCopied),
                     g_slotOverflow ? 1 : 0);
+        } else if (!strncmp(line, "checkpoints", 11)) {
+            auto *map = System::CourseMap::Instance();
+            printf("checkpoints");
+            for (size_t i = 0; i < map->checkPointAccessor()->size(); ++i) {
+                const auto *cp = map->getCheckPoint(i);
+                printf(" %.9g %.9g %.9g %.9g", cp->m_left.x, cp->m_left.y, cp->m_right.x, cp->m_right.y);
+            }
+            printf("\n");
         } else if (!strncmp(line, "slots", 5)) {
             // the driver created the snapshot mapping: <pages per slot>
             unsigned long long pages = 0;

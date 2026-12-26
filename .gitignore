@@ -1,21 +1,60 @@
-# the game's own files and anyone's ghosts never go in the repository
+# Game files. Never commit these: everyone uses their own copy (gamefiles.py).
+/game/
 Race/
 *.szs
-*.rkg
-*.npz
+*.arc
+*.iso
+*.wbfs
+*.rvz
+*.wia
+*.gcz
+*.ciso
 
-# build output
-worker/ksw.exe
-*.log
-runs/
+# Folder locations on this computer; gamefiles.py asks for them and writes this again
+/settings.json
+
+# Everything the searches save, including every ghost they find
+/runs/
+
+# Results of early experiments
+/control/
+/recovery/
+/wide/
+/wide-control/
+
+# Python caches
 __pycache__/
+*.pyc
 
-# packaging (package.py)
-.pkgvenv/
-build/
-dist/
-*.spec
+# Older worker builds. ksw.exe and ksw-rail.exe are the ones in use.
+/worker/ksw-*.exe
+!/worker/ksw-rail.exe
 
-# this PC's own setup (gamefiles.py)
-settings.json
-game/
+# Leftovers from building the C++ parts
+*.obj
+*.o
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.tmp
+/_search_native.build*
+/build/
+
+# Logs, backups, private settings
+*.log
+*.bak*
+.env
+.claude/
+.vscode/
+Thumbs.db
+desktop.ini
+
+# The packed app (package.py)
+/dist/
+/.pkgvenv/
+
+# Other people's ghosts never go in the repository. The two start ghosts are this tool's own output, for the tests and defaults.
+*.rkg
+!/start-68706.rkg
+!/start-68714.rkg

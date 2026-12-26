@@ -1,4 +1,4 @@
-worker/ksw.exe is statically linked against Kinoko (https://github.com/vabold/Kinoko), which is under this licence:
+worker/ksw.exe and worker/ksw-rail.exe are statically linked against Kinoko (https://github.com/vabold/Kinoko), which is under this licence:
 
 MIT License
 

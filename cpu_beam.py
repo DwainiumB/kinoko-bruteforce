@@ -9,7 +9,9 @@ saved in the runs folder. A result is a Kinoko result: play it back in Dolphin b
 
 from __future__ import annotations
 
+from cpu_engine import search_engine
 import argparse
+import math
 import os
 import sys
 import time
@@ -17,6 +19,7 @@ from collections import Counter
 
 import numpy as np
 
+import driving
 from cpu_engine import CHECK_CMD, COLS, FROZEN, ROW, SEARCH_CMD, CpuEngine, default_workers
 import gamefiles
 from names import CHARACTERS, COURSES, VEHICLES, name_of, slug
@@ -115,6 +118,15 @@ def fwd(qx, qy, qz, qw):
     return 2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy)
 
 
+def variant_key(row):
+    """Only compare variants within the same position/speed/drift bucket."""
+    x, z = fwd(*row[QXI:QXI + 4])
+    # 72 circular bins, centred on 0, 5, ... degrees. Ignore accelerator chatter.
+    heading = round(math.atan2(x, z) * (36 / math.pi)) % 72
+    return (heading, int(row[PYI] // 20), int(row[FLI]) & 0x3fffc,
+            int(row[MTI] // 90), int(row[SMTI] // 100), int(row[MI]), np.sign(row[HSI]))
+
+
 class FastRng:
     """The draws of numpy's default_rng(seed).integers(0, n) -- the same numbers in the same order -- without numpy's
     per-call overhead (0.4 us instead of 2.5 us, and 15 us for Generator.choice). numpy turns each 64-bit PCG64 output
@@ -145,6 +157,9 @@ class FastRng:
 
 
 STICK_STEPS = (-3, -2, -1, 1, 2, 3)
+# Raw ghost stick values are integer sevenths. Include the spare RKG nibble.
+STICK_SHIFT = tuple({i/7: snap(max(-1., min(1., i/7+d/7))) for i in range(-7,9)}
+                    for d in STICK_STEPS)
 
 
 class Node:
@@ -187,6 +202,7 @@ class Search:
         self.policy_on = bool(args.policy)
         self.step_no = 0
         self.windows = None   # bool per frame: where the search may deviate from the reference (None = everywhere)
+        self.native = None
         self.rng = FastRng(args.seed)
         self.t_build = self.t_score = 0.0
 
@@ -292,7 +308,8 @@ class Search:
         shared result buffer, valid until the next run -- or a copy (n, ROW) of the final rows."""
         n, F = raw.shape[:2]
         eng = self.eng
-        eng.inputs[:n * F] = raw.reshape(n * F, 4)
+        if not (raw.base is not None and raw.flags.c_contiguous and raw.ctypes.data == eng.inputs.ctypes.data):
+            eng.inputs[:n * F] = raw.reshape(n * F, 4)
         j = eng.jobs(n)
         j["parent"] = parents
         j["dest"] = -1 if dests is None else dests
@@ -343,19 +360,18 @@ class Search:
         for _ in range(1 + below(3)):
             first = below(seg)
             run = 1 + below(5)
-            delta = STICK_STEPS[below(6)]
+            shift = STICK_SHIFT[below(6)]
             for i in range(first, min(first + run, seg)):
-                v = snap(max(-1.0, min(1.0, sx[i] + delta / 7.0)))
+                v = shift[sx[i]]
                 sx[i] = v
                 ch_c.append(c)
                 ch_i.append(i)
                 ch_v.append(v)
 
     # ------------------------------------------------------------------ one search step
-    def expand(self, nodes, ghosts, frame, seg):
+    def _python_children(self, nodes, ghosts, frame, seg):
         a = self.a
         L = a.lookahead
-        t0 = time.perf_counter()
         # Children are described by where their inputs come from, and the inputs are gathered in one go afterwards:
         # the segment is a ghost's frames from seg_o (padded with NEUTRAL past its end if seg_n, else with ACCEL), with
         # the stick changes in ch_* applied; the lookahead is ghost la_g's frames from la_o.
@@ -455,6 +471,65 @@ class Search:
             raw[ch_c, ch_i, 1] = np.array(ch_v, np.float32).view(np.int32)
         raw[:, seg:] = self.GA[np.array(la_g)[:, None], np.array(la_o)[:, None] + self.gpad + np.arange(L)]
         parents = np.array([nodes[s[0]].slot for s in specs], np.int32)
+        return specs, raw, parents, (kind, temp, stick, hold)
+
+    def fixed_children(self,parents,raw,probe):
+        # Identical inputs are reusable only from the same parent slot.
+        # Policy-driven children have independent RNG seeds and bypass this.
+        first={}
+        copies=[]
+        for j,(parent,child) in enumerate(zip(parents,raw)):
+            source=first.setdefault((int(parent),child.tobytes()),j)
+            if source!=j:
+                copies.append((j,source))
+        if not copies:
+            return self.run_fixed(parents,raw,policy=dict(probe=probe))
+        selected=list(first.values())
+        n,frames=raw.shape[:2]
+        self.eng.inputs[:n*frames]=raw.reshape(-1,4)
+        jobs=self.eng.jobs(len(selected))
+        jobs['parent']=parents[selected]
+        jobs['dest']=-1
+        jobs['frames']=frames
+        jobs['in_ofs']=jobs['row_ofs']=np.asarray(selected)*frames
+        jobs['probe']=probe
+        self.eng.run(len(selected))
+        rows=self.eng.rows[:n*frames].reshape(n,frames,ROW)
+        dst,src=np.asarray(copies).T
+        rows[dst]=rows[src]
+        return rows
+
+    def expand(self, nodes, ghosts, frame, seg):
+        a = self.a
+        L = a.lookahead
+        t0 = time.perf_counter()
+        pol = self.policy_on
+        native_meta = None
+        if self.native is not None:
+            specs, raw, parents, native_meta = self.native.generate(a,nodes,frame,seg)
+        else:
+            specs, raw, parents, (kind,temp,stick,hold) = self._python_children(nodes,ghosts,frame,seg)
+        if getattr(a,'physics',False) and not pol and self.windows is None:
+            # Append children to both builders without altering protected ghosts or RNG order.
+            extra=[]
+            seen=set()
+            for j,(pi,label) in enumerate(specs):
+                if len(extra)>=8 or len(specs)+len(extra)>=a.work:
+                    break
+                if pi in seen or label not in ('ghost','graft','graft_ref'):
+                    continue
+                seen.add(pi)
+                child=driving.beam_child(self.eng.vehicle_stats,nodes[pi].info,raw[j],seg)
+                if child is not None:
+                    extra.append((pi,child))
+            if extra:
+                raw=np.concatenate((raw,np.stack([x for _,x in extra])))
+                parents=np.concatenate((parents,np.array([nodes[i].slot for i,_ in extra],np.int32)))
+                specs.extend((i,'physics') for i,_ in extra)
+                if native_meta is not None:
+                    meta=np.array([(i,3,-1) for i,_ in extra],np.int32)
+                    native_meta=np.concatenate((native_meta,meta))
+        C, F = raw.shape[:2]
         self.t_build += time.perf_counter() - t0
 
         if pol:
@@ -469,7 +544,7 @@ class Search:
             rows = self.run_fixed(parents, raw, policy=policy)
             raw = self.eng.inputs[:C * F].reshape(C, F, 4).copy()   # with the inputs the policy chose
         else:
-            rows = self.run_fixed(parents, raw, policy=dict(probe=int(a.wall_probe_weight > 0)))     # (C, F, ROW)
+            rows = self.fixed_children(parents,raw,int(a.wall_probe_weight>0))     # (C, F, ROW)
 
         t0 = time.perf_counter()
         segr = rows[:, :seg]
@@ -538,11 +613,15 @@ class Search:
         value = value - a.fall_penalty * fell
         charge = np.minimum(seg_rows[:, MTI], MT_FULL) + seg_rows[:, SMTI]
         self.t_score += time.perf_counter() - t0
-        return dict(specs=specs, chosen=raw[:, :seg], done=done, ms=ms, value=value, seg_rows=seg_rows, charge=charge,
+        return dict(specs=specs, native_meta=native_meta, chosen=raw[:, :seg], done=done, ms=ms, exact=at[:,19].copy(), value=value, seg_rows=seg_rows, charge=charge,
                     arr_charge=arr_ch, arr_mush=arr_mu)
 
     def select(self, nodes, ex):
         a = self.a
+        if ex.get("native_meta") is not None:
+            selected = self.native.select(a,nodes,ex)
+            if selected is not None:
+                return selected
         alive = [c for c in range(len(ex["specs"])) if ex["done"][c] < 0]
         if a.pareto and len(alive) > 1:
             # several objectives instead of one number: value, total drift charge, mushrooms held. A child beaten on
@@ -566,6 +645,10 @@ class Search:
             pi, label = ex["specs"][c][0], ex["specs"][c][1]
             if label == "ghost" and nodes[pi].lineage is not None:
                 protected[nodes[pi].lineage] = c
+        # Spend at most 1/8 of the beam on second states. Keep the original
+        # rank order, parent cap and unconditional reference-ghost protection.
+        first_in_bucket = {}
+        extra = a.beam // 8 if a.dedup == "diverse" else 0
         for c in alive:
             if len(chosen) >= a.beam:
                 break
@@ -574,8 +657,17 @@ class Search:
             key = (int(row[PXI] // 10), int(row[PZI] // 10), int(row[SI] // 2), int(row[DSI]))
             if a.mt_weight > 0:  # keep one node per mini-turbo stage so a charging drift is not crowded out
                 key += (int(row[MTI] // 90),)
-            if key in seen or per_parent[pi] >= a.max_per_parent:
+            if per_parent[pi] >= a.max_per_parent:
                 continue
+            if key in seen:
+                if not extra or key not in first_in_bucket:
+                    continue
+                if variant_key(row) == variant_key(first_in_bucket[key]):
+                    continue
+                del first_in_bucket[key]
+                extra -= 1
+            elif extra:
+                first_in_bucket[key] = row
             seen.add(key)
             per_parent[pi] += 1
             chosen.append(c)
@@ -602,7 +694,7 @@ class Search:
         return new
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(prog=SEARCH_CMD, description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False, epilog="--help-all lists every option.")
     ap.add_argument("-h", "--help", action="help", help="show the everyday options")
@@ -627,6 +719,11 @@ def main():
     ap.add_argument("--top-ghosts", type=int, metavar="N", help="how many of a folder's fastest ghosts to use (default: set by --effort)")
     ap.add_argument("--ghost-offset", type=int, default=0, help="skip this many of the folder's fastest ghosts")
     ap.add_argument("--beam", type=int, help="states kept per step (default: set by --effort)")
+    ap.add_argument("--beam-backend",choices=("auto","python","native"),
+                    default=os.environ.get("KINOKO_BEAM_BACKEND","auto"),
+                    help="candidate generation and selection implementation")
+    ap.add_argument("--dedup", choices=("legacy", "diverse"), default="diverse",
+                    help="allow a second physically distinct state in up to 1/8 of beam slots")
     ap.add_argument("--seg", type=int, default=20)
     ap.add_argument("--max-per-parent", type=int, default=8)
     ap.add_argument("--mutations", type=int, default=4, help="mutated ghost children per ghost-lineage node")
@@ -720,11 +817,12 @@ def main():
     ap.add_argument("--course", type=int, help="Kinoko's course number (default: the first ghost's)")
     ap.add_argument("--character", type=int, help="Kinoko's character number (default: the first ghost's)")
     ap.add_argument("--vehicle", type=int, help="Kinoko's vehicle number (default: the first ghost's)")
-    if "--help-all" not in sys.argv:
+    if "--help-all" not in (sys.argv if argv is None else argv):
         for act in ap._actions:
             if act.dest not in EVERYDAY:
                 act.help = argparse.SUPPRESS
-    args = ap.parse_args()
+    driving.arguments(ap)
+    args = ap.parse_args(argv)
     for key, value in EFFORT[args.effort].items():
         if getattr(args, key) is None:
             setattr(args, key, value)
@@ -798,7 +896,7 @@ def main():
         graft = (len(args.graft_shifts) + args.graft_mutations + 5 * args.hold_children + 8 * args.smt_children) * args.grafts
         extra = 3 * args.reverse_children + ((1 + args.sampled + len(args.forced)) if args.policy else 0)
         per_node = max(1 + args.mutations + (G - 1) * graft, G * graft) + extra
-        args.work = per_node * (args.beam + G + 4)
+        args.work = per_node * (args.beam + G + 4) + (8 if args.physics else 0)
 
     gamefiles.ensure()   # asks where the game is, the first time
     print(f"{name_of(COURSES, args.course)}, {name_of(CHARACTERS, args.character)} on the "
@@ -807,18 +905,17 @@ def main():
     t0 = time.time()
     F = args.seg + args.lookahead
     try:
-        eng = CpuEngine(args.course, args.character, args.vehicle, workers=args.workers,
+        lease = search_engine(args.course, args.character, args.vehicle, workers=args.workers,
+                        slots=2*(args.beam+args.top_ghosts+4),reusable=not args.policy,
                         frames_cap=max(args.work * F, G * (longest + 1), (G + 1) * (args.start_frame or GO_FRAME)) + 1024,
                         jobs_cap=max(args.work, 64))
     except RuntimeError as e:
         sys.exit(f"Cannot start: {e}\n({CHECK_CMD} tells you what is missing)")
-    if args.policy:
-        eng.load_policy(load_policy(args.policy))
-    S = Search(args, eng)
-    try:
+    with lease as eng:
+        if args.policy:
+            eng.load_policy(load_policy(args.policy))
+        S = Search(args, eng)
         return run(args, S, eng, ghosts, t0)
-    finally:
-        eng.close()
 
 
 def run(args, S, eng, ghosts, t0):
@@ -919,6 +1016,10 @@ def run(args, S, eng, ghosts, t0):
         S.line_tree = cKDTree(S.line.astype(np.float64))
         print(f"racing line: {len(S.line):,} points from {len(S.tracks)} ghosts; penalty {args.line_weight:g} per unit "
               f"beyond {args.line_tolerance:g}", flush=True)
+    if args.beam_backend != "python":
+        import native_beam
+        S.native = native_beam.prepare(S, ghosts)
+    vprint("  Beam backend " + ("native" if S.native else "python"))
     eng.make_slots(2 * S.pcap)
     vprint(f"a race writes {eng.page_count * 4} KiB of the {eng.used / 1024:.0f} KiB heap; "
            f"{eng.slots} snapshot slots of {eng.slot_pages * 4} KiB")
@@ -967,10 +1068,12 @@ def run(args, S, eng, ghosts, t0):
             pi, label = ex["specs"][c]
             d = int(ex["done"][c])
             t_ms = int(ex["ms"][c])
+            exact = t_ms if args.stop_completion else float(ex["exact"][c])
             p = nodes[pi]
             finishes.append((t_ms, label, p.lineage if label == "ghost" else None, p, ex["chosen"][c][:d].copy(),
-                             frame + d, float(ex["arr_charge"][c]), int(ex["arr_mush"][c])))
-            if best is None or t_ms < best[0]:
+                             frame + d, float(ex["arr_charge"][c]), int(ex["arr_mush"][c]), exact))
+            if best is None or (t_ms,exact) < (best[0],best_exact):
+                best_exact = exact
                 # (time, parent node, the frames of the last segment up to the finish, label, input count)
                 best = (t_ms, p, ex["chosen"][c][:d].copy(), label, frame + d)
                 if not args.stop_completion:
@@ -1010,7 +1113,7 @@ def run(args, S, eng, ghosts, t0):
     vprint(f"  Python: building children {S.t_build:.1f}s, scoring {S.t_score:.1f}s, "
            f"rest {el - eng.engine_seconds - S.t_build - S.t_score:.1f}s")
     if finishes:
-        finishes.sort(key=lambda f: f[0])
+        finishes.sort(key=lambda f: (f[0],f[8]))
         vprint("fastest finishes (ms, last segment origin, protected-ghost id):")
         for f in finishes[:8]:
             vprint(f"   {f[0]}  {f[1]}  ghost={f[2]}")
@@ -1054,7 +1157,7 @@ def run(args, S, eng, ghosts, t0):
         elif gain > 0:
             print(f"\nFound {clock(t_ms)}: {gain / 1000:.3f}s faster than your best ghost ({clock(min(times))}). {took}")
         elif gain == 0:
-            print(f"\nFound {clock(t_ms)}: the same time as your best ghost, nothing faster this time. {took}\n"
+            print(f"\nFound {clock(t_ms)}: same displayed time as your best ghost. Crossing {best_exact:.9f} ms. {took}\n"
                   f"Try --effort deep, or add more ghosts that take different lines.")
         else:
             print(f"\nFound {clock(t_ms)}: {-gain / 1000:.3f}s slower than your best ghost ({clock(min(times))}). {took}")
@@ -1089,7 +1192,7 @@ def run(args, S, eng, ghosts, t0):
         rows = fresh.rows[:len(raw)]
         fin = rows[:, STAGE] >= 4
         got = int(rows[fin.argmax(), TIMER]) if fin.any() else None
-    ok = got == t_ms
+        ok = got == t_ms and float(rows[fin.argmax(),19]) == best_exact
     if ok:
         print(f"Checked: the saved ghost replays to {clock(t_ms)} from the start line.\n"
               f"Verified on kinoko.")

@@ -17,6 +17,8 @@ A snapshot only holds the heap pages a race has ever written (see worker/ksw.cc)
 The game's files (the Race folder) are found by gamefiles.py. Windows only: see docs/HOW_IT_WORKS.md.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import mmap
 import os
 import struct
@@ -28,11 +30,12 @@ import uuid
 import numpy as np
 
 from gamefiles import FROZEN, GAME_CMD, HERE, game_root
+from rkg import legal
 
 KSW = os.path.join(HERE, "worker", "ksw.exe")
 # how the user starts the search and the check, for messages
-SEARCH_CMD = "kinoko-search" if FROZEN else "python cpu_beam.py"
-CHECK_CMD = "kinoko-search check" if FROZEN else "python check.py"
+SEARCH_CMD = "teresa-search" if FROZEN else "python cpu_beam.py"
+CHECK_CMD = "teresa-search check" if FROZEN else "python check.py"
 
 
 def default_workers():
@@ -57,7 +60,7 @@ def default_workers():
 
 ROW = 20
 COLS = ["stage", "timerMs", "px", "py", "pz", "qx", "qy", "qz", "qw", "speed", "driftState", "mtCharge", "hopStickX",
-        "flags", "completion", "mushrooms", "smtCharge", "raceFrame"]
+        "flags", "completion", "mushrooms", "smtCharge", "raceFrame", "wallDistance", "exactMs"]
 SNAP_BYTES = 1024
 PAGE = 4096
 JOB_DTYPE = np.dtype([("parent", "<i4"), ("dest", "<i4"), ("frames", "<i4"), ("in_ofs", "<i4"), ("row_ofs", "<i4"),
@@ -65,7 +68,7 @@ JOB_DTYPE = np.dtype([("parent", "<i4"), ("dest", "<i4"), ("frames", "<i4"), ("i
                       # the driving policy (see ksw.cc struct Job); all zero = play the given inputs
                       ("seg", "<i4"), ("seg_policy", "<i4"), ("la_policy", "<i4"), ("hold", "<i4"), ("temp", "<f4"),
                       ("stick", "<f4"), ("seed", "<u4"),
-                      ("probe", "<i4")])   # 1 = wall distances of the final state in row columns 18, 19
+                      ("probe", "<i4")])   # 1 = wall distances, 2 = checkpoint event and time in columns 18, 19
 CTL_BYTES = 64 + 2 * 4096   # ksw.cc struct Control
 
 
@@ -98,24 +101,36 @@ class CpuEngine:
         self.engine_seconds = 0.0  # wall time spent inside run()
         self.loads = self.pages_copied = 0
         self.procs = []
-        for _ in range(self.workers):
-            self.procs.append(subprocess.Popen([binary, str(course), str(character), str(vehicle), self.prefix],
-                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root, env=env,
-                                               text=True, bufsize=1))
         try:
-            ready = [self._reply(p, "ready") for p in self.procs]
-        except RuntimeError:
+            for _ in range(self.workers):
+                self.procs.append(subprocess.Popen([binary, str(course), str(character), str(vehicle), self.prefix],
+                                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root, env=env,
+                                                   text=True, bufsize=1,
+                                                   creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP
+                                                       if getattr(self.budget, "isolate_workers", False) else 0)))
+            try:
+                ready = [self._reply(p, "ready") for p in self.procs]
+            except RuntimeError:
+                raise RuntimeError("a worker stopped while loading the race (its own message, if any, is above). "
+                                   f"Usually a file is missing from {os.path.join(root, 'Race')}.") from None
+            if len({tuple(r) for r in ready}) != 1:
+                raise RuntimeError(f"workers do not start in the same state (snapshots cannot be shared): {sorted(set(map(tuple, ready)))}")
+            f = dict(zip(ready[0][0::2], ready[0][1::2]))
+            if f.get('checkpoints') != '1':
+                raise RuntimeError('Rebuild worker/ksw.exe for checkpoint scoring')
+            if f.get('exact') != '1':
+                raise RuntimeError('Rebuild worker/ksw.exe for exact finish scoring')
+            from driving import Vehicle
+            if 'driftType' not in f:
+                raise RuntimeError('Rebuild worker/ksw.exe for vehicle statistics')
+            self.vehicle_stats = Vehicle(int(f['driftType']),float(f['baseSpeed']),int(f['mtDuration']))
+            self.finish_line = np.array([f[k] for k in ('lx','lz','rx','rz')],np.float32).reshape(2,2)
+            self.used = int(f["used"])
+            if int(f["row"]) != ROW or int(f["snap"]) > SNAP_BYTES:
+                raise RuntimeError("ksw.exe does not match cpu_engine.py (row or snapshot layout): rebuild it")
+        except BaseException:
             self.close()
-            raise RuntimeError("a worker stopped while loading the race (its own message, if any, is above). "
-                               f"Usually a file is missing from {os.path.join(root, 'Race')}.") from None
-        if len({tuple(r) for r in ready}) != 1:
-            self.close()
-            raise RuntimeError(f"workers do not start in the same state (snapshots cannot be shared): {sorted(set(map(tuple, ready)))}")
-        f = dict(zip(ready[0][0::2], ready[0][1::2]))
-        self.used = int(f["used"])
-        if int(f["row"]) != ROW or int(f["snap"]) > SNAP_BYTES:
-            self.close()
-            raise RuntimeError("ksw.exe does not match cpu_engine.py (row or snapshot layout): rebuild it")
+            raise
 
     @staticmethod
     def _reply(p, word):
@@ -124,11 +139,16 @@ class CpuEngine:
             raise RuntimeError(f"worker said {line!r}, expected {word!r} (exit code {p.poll()})")
         return line[1:]
 
-    def _all(self, cmd, word="ok"):
-        for p in self.procs:
+    def _all(self, cmd, word="ok", count=None):
+        targets = self.procs if count is None or count >= self.workers else self.procs[:count]
+        for p in targets:
             p.stdin.write(cmd + "\n")
             p.stdin.flush()
-        return [self._reply(p, word) for p in self.procs]
+        return [self._reply(p, word) for p in targets]
+
+    def checkpoint_lines(self):
+        data=self._all('checkpoints','checkpoints',1)[0]
+        return np.asarray(data,np.float32).reshape(-1,2,2)
 
     @property
     def page_count(self):
@@ -137,6 +157,11 @@ class CpuEngine:
 
     def make_slots(self, slots, headroom=3.0, extra=64):
         """Create `slots` snapshot slots, each with room for the pages seen so far times `headroom`, plus `extra`."""
+        if self.slots:
+            if slots > self.slots:
+                raise ValueError("Search requested more snapshot slots than reserved")
+            return
+        slots = max(slots, getattr(self, 'reserved_slots', 0))
         self.slot_pages = int(self.page_count * headroom) + extra
         self.slots = slots
         self.stride = SNAP_BYTES + self.slot_pages * PAGE
@@ -173,13 +198,33 @@ class CpuEngine:
         p.stdin.flush()
         return np.array(self._reply(p, "feat"), np.float64)
 
-    def run(self, n, batch=2):
+    budget = None  # Set only during a serial benchmark trial.
+
+    def run(self, n, batch=None, *, balance=False):
         """Run jobs 0..n-1 on all workers."""
         if n == 0:
             return
+        if self.budget is not None:
+            self.budget.check()
+        # Independent variable-length jobs keep explicit input, output and
+        # snapshot offsets. Dispatch long ones first without changing result order.
+        if balance and self.workers>1 and n>1:
+            jobs=self._jobs[:n]
+            lengths=jobs['frames']
+            if lengths.min()!=lengths.max():
+                jobs[:]=jobs[np.argsort(-lengths,kind='stable')]
+        if batch is None:
+            # Let the shared queue assign long or uneven work one job at a time.
+            # Pair only short, uniform jobs when there are many per worker.
+            batch=2 if (not balance and n>=4*self.workers and self._jobs['frames'][0]<64) else 1
+        # Every search goes through here, so no illegal input is ever raced. encode_rkg applies the same rule, so a
+        # saved ghost is what was raced.
+        used = self._jobs[:n]
+        legal(self.inputs[:int((used['in_ofs'] + used['frames']).max())])
+        before = self.frames_run
         struct.pack_into("<qqq", self._ctl, 0, 0, n, batch)
         t = time.perf_counter()
-        replies = self._all("go")
+        replies = self._all("go", count=(n+batch-1)//batch)
         self.engine_seconds += time.perf_counter() - t
         overflow = False
         for r in replies:
@@ -187,6 +232,9 @@ class CpuEngine:
             self.loads += int(r[1])
             self.pages_copied += int(r[2])
             overflow |= r[3] != "0"
+        if self.budget is not None:
+            self.budget.frames += self.frames_run - before
+            self.budget.check()
         if overflow:
             raise RuntimeError(f"races now write {self.page_count} heap pages but a snapshot slot holds {self.slot_pages}: "
                                f"create the slots with more headroom")
@@ -203,6 +251,12 @@ class CpuEngine:
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 p.kill()
+                p.wait()
+            for pipe in (p.stdin,p.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass  # Broken pipe after a worker exit.
         self.procs = []
 
     def __enter__(self):
@@ -210,3 +264,92 @@ class CpuEngine:
 
     def __exit__(self, *exc):
         self.close()
+
+
+# One search pool and one independent, snapshot-free replay process per session.
+_pool = ContextVar('search_pool',default=None)
+
+
+_replays = ContextVar('verified_replays',default=None)
+
+
+def replay_cache():
+    return _replays.get()
+
+
+@contextmanager
+def search_session():
+    if _pool.get() is not None:
+        yield
+        return
+    state = {}
+    token = _pool.set(state)
+    cache_token = _replays.set({})
+    try:
+        yield
+    finally:
+        _replays.reset(cache_token)
+        _pool.reset(token)
+        for _, engine in state.values():
+            engine.close()
+
+
+@contextmanager
+def _lease(state, role, engine):
+    engine._leased = True
+    try:
+        yield engine
+    except BaseException:
+        # An interrupted command can leave unread replies in the worker pipes.
+        state.pop(role, None)
+        engine.close()
+        raise
+    finally:
+        engine._leased = False
+
+
+def _engine(role, combo, workers, slots, frames_cap, jobs_cap, reusable):
+    state = _pool.get()
+    workers = workers or default_workers()
+    # Only the search pool may use experimental rail interpolation.
+    binary=KSW
+    if role=='search' and combo[0] in (7,11) and os.getenv('KINOKO_RAIL_CACHE')=='1':
+        binary=os.path.join(HERE,'worker','ksw-rail.exe')
+        if not os.path.isfile(binary):
+            raise RuntimeError('Build worker/build_rail.py with a Kinoko checkout first')
+    def fresh():
+        return CpuEngine(*combo,workers=workers,frames_cap=frames_cap,jobs_cap=jobs_cap,binary=binary)
+    if state is None or not reusable:
+        return fresh()
+    key = (*combo, workers, binary, game_root() or HERE, bool(getattr(CpuEngine.budget,'isolate_workers',False)))
+    if role in state:
+        previous, eng = state[role]
+        if eng._leased:
+            return fresh()
+        capacity = eng.slots or eng.reserved_slots
+        if (previous == key and eng.frames_cap >= frames_cap and eng.jobs_cap >= jobs_cap
+                and capacity >= slots and len(eng.procs) == workers
+                and all(p.poll() is None for p in eng.procs)):
+            return _lease(state,role,eng)
+        del state[role]
+        eng.close()
+    if role == 'search':
+        frames_cap = max(600000,frames_cap)
+        jobs_cap = max(40000,jobs_cap)
+    else:
+        frames_cap = max(16384,frames_cap)
+    eng = fresh()
+    eng.reserved_slots = max(64,slots) if role == 'search' else 0
+    eng._leased = False
+    state[role] = key,eng
+    return _lease(state,role,eng)
+
+
+def search_engine(course, character, vehicle, *, workers, slots, frames_cap=600000,
+                  jobs_cap=40000, reusable=True):
+    return _engine('search',(course,character,vehicle),workers,slots,frames_cap,jobs_cap,reusable)
+
+
+def replay_engine(course, character, vehicle, frames_cap, *, reusable):
+    # Only intermediate replays may share this worker. Every job uses parent -1.
+    return _engine('replay',(course,character,vehicle),1,0,frames_cap,4,reusable)

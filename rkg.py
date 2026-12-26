@@ -5,6 +5,7 @@ An input frame is a tuple (buttons, trick, stickX, stickY). Buttons: 1 = acceler
 COUNTDOWN_START_FRAME frames in which inputs do nothing, and control starts at GO_FRAME.
 """
 
+from functools import lru_cache
 import os
 import struct
 
@@ -45,6 +46,7 @@ def start_boost_tier(charge: float):
     return 0, False
 
 
+@lru_cache(maxsize=1)
 def find_best_start_boost_frame():
     """Scans every possible hold-start frame and returns (frame, charge, boost_frames) for the one
     giving the longest boost without burning out."""
@@ -55,6 +57,32 @@ def find_best_start_boost_frame():
         if not burned_out and boost_frames > best[2]:
             best = (frame, charge, boost_frames)
     return best
+
+
+# The game itself sets the hop/drift input, and only while accelerate and brake (B or R) are both held. Any other
+# mix cannot come from a controller, is banned in TASes, and is what players call an illegal input:
+# https://wiki.mkwtas.com/wiki/Drift_button#Illegal_inputs
+def legal(raw):
+    """Clear hop/drift wherever accelerate and brake are not both held. raw[..., 0] holds the buttons. Returns raw."""
+    buttons = raw[..., 0]
+    bad = (buttons & 8 > 0) & (buttons & 3 != 3)
+    if bad.any():
+        buttons[bad] &= ~8
+    return raw
+
+
+class IllegalInputs(ValueError):
+    """The ghost could not have been driven with a controller."""
+
+
+def _legal_buttons(buttons: int) -> int:
+    return buttons & 0xF if buttons & 3 == 3 else buttons & 7
+
+
+def illegal_frames(frames):
+    """Frames, numbered like in the web viewer (GO is 413), where a ghost has inputs no controller can make."""
+    return [i + 2 for i, (buttons, trick, x, y) in enumerate(frames)
+            if (buttons & 8 and buttons & 3 != 3) or trick > 4 or abs(x) > 1 or abs(y) > 1]
 
 
 def _stick_raw(x: float) -> int:
@@ -101,7 +129,7 @@ def encode_rkg(course: int, character: int, vehicle: int, frames, finish_time_ms
     """
     frames = list(frames)[COUNTDOWN_START_FRAME:]
 
-    face_values = [buttons & 0xF for buttons, _trick, _x, _y in frames]
+    face_values = [_legal_buttons(buttons) for buttons, _trick, _x, _y in frames]
     dir_values = [(_stick_raw(x) << 4) | _stick_raw(y) for _buttons, _trick, x, y in frames]
     trick_values = [trick & 0xF for _buttons, trick, _x, _y in frames]
 
@@ -220,8 +248,11 @@ def decode_rkg(path: str):
     intro: the file's own first input is engine frame COUNTDOWN_START_FRAME, and the frames before it are neutral.
     """
     with open(path, "rb") as f:
-        data = f.read()
+        return decode_rkg_bytes(f.read(),path)
 
+
+def decode_rkg_bytes(data, path='<memory>'):
+    """Decode the same immutable bytes used as the replay cache key."""
     if data[0:4] != b"RKGD":
         raise ValueError(f"{path} is not an RKG file (missing RKGD magic)")
 
@@ -260,6 +291,10 @@ def decode_rkg(path: str):
         stick_y = ((dir_byte & 0xF) - 7) / 7.0
         frames.append((buttons, trick, stick_x, stick_y))
 
+    bad = illegal_frames(frames)
+    if bad:
+        raise IllegalInputs(f"This ghost has illegal inputs on {len(bad)} frame{'s' if len(bad) > 1 else ''} (first on frame {bad[0]}): "
+                            "inputs no controller can make, such as a drift without A and B held. It cannot be used.")
     return course, character, vehicle, frames
 
 

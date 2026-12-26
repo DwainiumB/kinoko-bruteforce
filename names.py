@@ -144,6 +144,12 @@ VEHICLES = {
 }
 
 
+# The usual short track names; r marks a retro track.
+TRACK_SHORT = dict(enumerate((
+    'MC MMM MG GV TF CM DKS WGM LC DC MH MT BC RR DDR KC '
+    'rPB rMC rWS rDKM rYF rDH rPG rDS rMC3 rGV2 rMR rSL rBC rDKJP rBC3 rSGB').split()))
+
+
 def name_of(table, number):
     return table.get(number, f"number {number}")
 
@@ -151,3 +157,9 @@ def name_of(table, number):
 def slug(text):
     """A name as a file-name part: lower case, dashes."""
     return "".join(c if c.isalnum() else "-" for c in text.lower()).strip("-")
+
+
+def ghost_name(head, tail):
+    """A ghost file name with the track and vehicle, such as MH-Flame-Runner-best.rkg. `head` is from parse_rkg."""
+    track = TRACK_SHORT.get(head["course"], f"track{head['course']}")
+    return f"{track}-{name_of(VEHICLES, head['vehicle']).replace(' ', '-')}-{tail}.rkg"

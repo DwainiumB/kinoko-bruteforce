@@ -20,10 +20,10 @@ import shutil
 import subprocess
 import sys
 
-FROZEN = getattr(sys, "frozen", False)   # packed as kinoko-search.exe (see package.py)
+FROZEN = getattr(sys, "frozen", False)   # packed as teresa-search.exe (see package.py)
 HERE = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))   # the tool's folder
 SETTINGS = os.path.join(HERE, "settings.json")
-GAME_CMD = "kinoko-search game" if FROZEN else "python gamefiles.py"
+GAME_CMD = "teresa-search game" if FROZEN else "python gamefiles.py"
 IMAGE_TYPES = (".iso", ".wbfs", ".rvz", ".wia", ".gcz", ".ciso")
 
 
@@ -97,7 +97,8 @@ def find_dolphin_tool(given=None):
 
 
 def _run(cmd):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))   # no console window from the desktop app
 
 
 def from_image(image, tool, say=print):
